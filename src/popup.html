@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ArtStation 浏览历史</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <img class="brand-icon" src="../icons/icon48.png" alt="Logo" />
+        <div class="brand-text">
+          <div class="brand-title">
+            <span>ArtStation 历史</span>
+            <span class="count-pill" id="totalCount">0</span>
+          </div>
+          <div class="brand-sub" id="statusSub">自动记录作品与高清缩略图</div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button class="pill-btn" id="toggleRecordBtn" title="暂停或恢复自动记录">
+          <span class="dot" id="recordDot"></span>
+          <span id="recordText">记录中</span>
+        </button>
+        <button class="icon-btn" id="importHistoryBtn" title="导入浏览器已有 ArtStation 历史并拉取缩略图">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>
+            <path d="M21 3v5h-5"/>
+          </svg>
+        </button>
+        <button class="icon-btn primary-tint" id="openFullBtn" title="打开大屏历史缩略图墙">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 3 21 3 21 9"/>
+            <polyline points="9 21 3 21 3 15"/>
+            <line x1="21" y1="3" x2="14" y2="10"/>
+            <line x1="3" y1="21" x2="10" y2="14"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <div class="search-box">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8"/>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+        <input id="searchInput" type="search" placeholder="搜索作品名、画师、标签..." autocomplete="off" />
+      </div>
+      <button class="tool-btn" id="pinFilterBtn" title="仅看星标作品">★</button>
+      <button class="tool-btn" id="viewModeBtn" title="切换网格 / 列表视图">⊞</button>
+    </div>
+
+    <div class="banner hidden" id="banner">
+      <div class="banner-text" id="bannerText"></div>
+      <div class="banner-actions" id="bannerActions"></div>
+    </div>
+
+    <main class="content" id="listContainer"></main>
+
+    <footer class="footer">
+      <label class="mini-switch" title="在 ArtStation 网页右下角显示快捷历史按钮 (Alt+H)">
+        <input type="checkbox" id="floatingToggle" />
+        <span>站内悬浮抽屉</span>
+      </label>
+      <div class="footer-right">
+        <button class="text-btn danger" id="clearBtn">清空记录</button>
+      </div>
+    </footer>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="shared.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

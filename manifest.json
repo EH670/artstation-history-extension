@@ -1,0 +1,57 @@
+{
+  "manifest_version": 3,
+  "name": "ArtStation 历史记录",
+  "version": "1.0.1",
+  "description": "为 ArtStation 增加带缩略图的浏览历史记录，支持搜索、星标收藏、站内悬浮抽屉、大屏缩略图墙和浏览器历史导入。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "src/popup.html",
+    "default_title": "ArtStation 浏览历史",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.artstation.com/*",
+        "https://artstation.com/*"
+      ],
+      "js": [
+        "src/shared.js",
+        "src/content.js"
+      ],
+      "run_at": "document_end"
+    }
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "artstation_cdn_referer",
+        "enabled": true,
+        "path": "src/dnr_rules.json"
+      }
+    ]
+  },
+  "permissions": [
+    "storage",
+    "webNavigation",
+    "history",
+    "tabs",
+    "scripting",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "https://*.artstation.com/*",
+    "https://artstation.com/*"
+  ]
+}

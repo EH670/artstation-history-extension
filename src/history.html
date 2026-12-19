@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ArtStation 浏览历史墙</title>
+  <link rel="icon" type="image/png" href="../icons/icon48.png" />
+  <link rel="stylesheet" href="history.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img src="../icons/icon48.png" alt="Logo" class="brand-logo" />
+        <div>
+          <div class="brand-title">ArtStation 浏览历史</div>
+          <div class="brand-stats" id="statsLine">加载中...</div>
+        </div>
+      </div>
+
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8"/>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+        <input id="searchInput" type="search" placeholder="搜索作品名、画师、标签（多关键词用空格分隔）..." autocomplete="off" />
+        <button class="clear-search hidden" id="clearSearchBtn" title="清空搜索">×</button>
+      </div>
+
+      <div class="controls">
+        <select id="dateFilter" class="select-ctrl" title="按时间范围筛选">
+          <option value="all">全部时间</option>
+          <option value="today">今天</option>
+          <option value="7d">最近 7 天</option>
+          <option value="30d">最近 30 天</option>
+        </select>
+
+        <button class="btn" id="pinFilterBtn" title="仅显示星标作品">★ 星标</button>
+
+        <div class="segmented" id="sizeSegmented" title="调整缩略图尺寸">
+          <button data-size="small">小</button>
+          <button data-size="medium" class="active">中</button>
+          <button data-size="large">大</button>
+        </div>
+
+        <button class="btn accent" id="importBrowserBtn" title="扫描浏览器最近 90 天访问过的 ArtStation 作品">导入浏览器历史</button>
+        <button class="btn" id="settingsBtn" title="设置与数据备份">⚙ 设置</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="status-bar hidden" id="statusBar">
+    <div class="status-inner">
+      <span id="statusText"></span>
+      <div class="status-actions" id="statusActions"></div>
+    </div>
+  </div>
+
+  <main class="main" id="galleryRoot"></main>
+
+  <div class="load-more-wrap hidden" id="loadMoreWrap">
+    <button class="btn" id="loadMoreBtn">加载更多</button>
+  </div>
+
+  <!-- 设置弹窗 -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-header">
+        <h2 id="settingsTitle">扩展设置与备份</h2>
+        <button class="close-btn" id="closeSettingsBtn">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">自动记录浏览历史</div>
+            <div class="setting-desc">开启后，访问 ArtStation 作品页会自动记录并抓取高清缩略图</div>
+          </div>
+          <input type="checkbox" id="optEnabled" class="switch" />
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">站内右下角悬浮历史按钮</div>
+            <div class="setting-desc">在 ArtStation 网页右下角展示悬浮胶囊，可随时拉出历史抽屉（快捷键 Alt + H）</div>
+          </div>
+          <input type="checkbox" id="optFloating" class="switch" />
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">模糊成熟内容（Mature）缩略图</div>
+            <div class="setting-desc">对 ArtStation 标记为 Mature 的作品自动高斯模糊，鼠标悬停时清晰显示</div>
+          </div>
+          <input type="checkbox" id="optBlurAdult" class="switch" />
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">最大保留历史条数</div>
+            <div class="setting-desc">超出上限后按时间淘汰旧记录（已星标的作品不会被自动淘汰）</div>
+          </div>
+          <select id="optMaxItems" class="select-ctrl">
+            <option value="1000">1,000 条</option>
+            <option value="2000">2,000 条</option>
+            <option value="5000">5,000 条</option>
+            <option value="0">不限</option>
+          </select>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="backup-row">
+          <button class="btn" id="exportJsonBtn">导出 JSON 备份</button>
+          <button class="btn" id="importJsonBtn">导入 JSON 备份</button>
+          <input type="file" id="importFileInput" accept="application/json,.json" hidden />
+        </div>
+
+        <div class="danger-row">
+          <button class="btn danger" id="clearNormalBtn">清空普通历史（保留星标）</button>
+          <button class="btn danger-solid" id="clearAllBtn">彻底清空全部</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="shared.js"></script>
+  <script src="history.js"></script>
+</body>
+</html>
