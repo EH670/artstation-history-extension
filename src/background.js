@@ -111,78 +111,121 @@ async function recordVisit(payload) {
     return { skipped: true, reason: 'disabled' };
   }
 
-  const hashId = payload.hashId || S.extractArtworkHashId(payload.url);
-  if (!hashId) {
+  const rawHashId = payload.hashId || S.extractArtworkHashId(payload.url);
+  if (!rawHashId) {
     return { skipped: true, reason: 'invalid_hash' };
   }
+  const aliasHashId = payload.aliasHashId && payload.aliasHashId !== rawHashId
+    ? String(payload.aliasHashId)
+    : '';
+  const matchHashSet = new Set([rawHashId]);
+  if (aliasHashId) matchHashSet.add(aliasHashId);
 
-  const precapture = await getPrecapture(hashId);
+  const precapture = (await getPrecapture(rawHashId)) || (aliasHashId ? await getPrecapture(aliasHashId) : null);
   const now = payload.visitedAt || Date.now();
+  const dedupeOn = settings.deduplicateWorks !== false;
 
   return enqueueStorageOp(async () => {
     const items = await S.getHistoryItems();
-    const idx = items.findIndex((it) => it.hashId === hashId);
-    const existing = idx >= 0 ? items[idx] : null;
 
+    // 1. 仅补全缩略图/元数据时：同步更新所有匹配该作品的记录，不新增访问、不改访问时间
+    if (payload.isEnrichOnly) {
+      let updatedItem = null;
+      for (const it of items) {
+        if (!matchHashSet.has(it.hashId)) continue;
+        it.hashId = rawHashId;
+        if (S.sanitizeHttpUrl(payload.url)) it.url = S.sanitizeHttpUrl(payload.url);
+        if (S.cleanArtworkTitle(payload.title)) it.title = S.cleanArtworkTitle(payload.title);
+        if ((payload.artistName || '').trim()) it.artistName = payload.artistName.trim();
+        if ((payload.artistUsername || '').trim()) it.artistUsername = payload.artistUsername.trim();
+        if (S.sanitizeHttpUrl(payload.artistAvatar)) it.artistAvatar = S.sanitizeHttpUrl(payload.artistAvatar);
+        if (S.sanitizeHttpUrl(payload.thumbnail)) it.thumbnail = S.sanitizeHttpUrl(payload.thumbnail);
+        if (S.sanitizeHttpUrl(payload.coverFallback)) it.coverFallback = S.sanitizeHttpUrl(payload.coverFallback);
+        if (typeof payload.assetsCount === 'number' && payload.assetsCount > 0) it.assetsCount = payload.assetsCount;
+        if (typeof payload.adultContent === 'boolean') it.adultContent = payload.adultContent;
+        if (Array.isArray(payload.tags) && payload.tags.length > 0) it.tags = payload.tags.slice(0, 12);
+        it.metaUnavailable = Boolean(payload.metaUnavailable) && !it.thumbnail;
+        if (!updatedItem || (it.visitedAt || 0) > (updatedItem.visitedAt || 0)) {
+          updatedItem = it;
+        }
+      }
+
+      let finalItems = items;
+      if (dedupeOn) {
+        finalItems = S.deduplicateItems(items, { includeRuntimeMeta: false }).items;
+      } else {
+        finalItems.sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
+      }
+      const pruned = pruneItems(finalItems, settings.maxItems);
+      await S.saveHistoryItems(pruned);
+      return { ok: true, item: updatedItem, total: pruned.length };
+    }
+
+    // 2. 正常访问：查找最近一条同作品记录（用于合并突发重复上报，如预捕获 + API 返回）
+    const latestIdx = items.findIndex((it) => matchHashSet.has(it.hashId));
+    const latestExisting = latestIdx >= 0 ? items[latestIdx] : null;
     const isSameVisitBurst =
-      existing &&
-      !payload.isEnrichOnly &&
-      Math.abs(now - (existing.visitedAt || 0)) < 8000;
+      latestExisting && Math.abs(now - (latestExisting.visitedAt || 0)) < 60000;
+
+    const baseExisting = (dedupeOn || isSameVisitBurst) ? latestExisting : null;
 
     const thumb =
       S.sanitizeHttpUrl(payload.thumbnail) ||
       (precapture && precapture.thumbnail) ||
-      (existing && existing.thumbnail) ||
+      (latestExisting && latestExisting.thumbnail) ||
       '';
 
     const fallback =
       S.sanitizeHttpUrl(payload.coverFallback) ||
-      (existing && existing.coverFallback) ||
+      (latestExisting && latestExisting.coverFallback) ||
       '';
 
     const title =
       S.cleanArtworkTitle(payload.title) ||
       (precapture && S.cleanArtworkTitle(precapture.title)) ||
-      (existing && existing.title) ||
-      `ArtStation 作品 (${hashId})`;
+      (latestExisting && latestExisting.title) ||
+      `ArtStation 作品 (${rawHashId})`;
 
     const artistName =
       (payload.artistName || '').trim() ||
       (precapture && (precapture.artistName || '').trim()) ||
-      (existing && existing.artistName) ||
+      (latestExisting && latestExisting.artistName) ||
       '';
 
     const artistUsername =
       (payload.artistUsername || '').trim() ||
-      (existing && existing.artistUsername) ||
+      (latestExisting && latestExisting.artistUsername) ||
       '';
 
     const artistAvatar =
       S.sanitizeHttpUrl(payload.artistAvatar) ||
-      (existing && existing.artistAvatar) ||
+      (latestExisting && latestExisting.artistAvatar) ||
       '';
 
     const url =
       S.sanitizeHttpUrl(payload.url) ||
-      (existing && existing.url) ||
-      S.buildCanonicalUrl(hashId);
+      (latestExisting && latestExisting.url) ||
+      S.buildCanonicalUrl(rawHashId);
 
     const tags = Array.isArray(payload.tags) && payload.tags.length > 0
       ? payload.tags.slice(0, 12)
-      : (existing && Array.isArray(existing.tags) ? existing.tags : []);
+      : (latestExisting && Array.isArray(latestExisting.tags) ? latestExisting.tags : []);
 
     const assetsCount =
       typeof payload.assetsCount === 'number' && payload.assetsCount > 0
         ? payload.assetsCount
-        : (existing && existing.assetsCount) || 1;
+        : (latestExisting && latestExisting.assetsCount) || 1;
 
     const adultContent =
       typeof payload.adultContent === 'boolean'
         ? payload.adultContent
-        : Boolean(existing && existing.adultContent);
+        : Boolean(latestExisting && latestExisting.adultContent);
 
-    const merged = {
-      hashId,
+    const entry = {
+      recordId: baseExisting
+        ? baseExisting.recordId
+        : (!dedupeOn ? S.createRecordId(rawHashId, now) : undefined),
+      hashId: rawHashId,
       url,
       title,
       artistName,
@@ -193,48 +236,84 @@ async function recordVisit(payload) {
       assetsCount,
       adultContent,
       tags,
-      visitedAt: payload.isEnrichOnly && existing ? existing.visitedAt : Math.max(now, existing ? existing.visitedAt || 0 : 0),
-      firstVisitedAt: existing ? Math.min(existing.firstVisitedAt || now, now) : now,
-      visitCount: payload.isEnrichOnly && existing
-        ? (existing.visitCount || 1)
-        : existing
-          ? (isSameVisitBurst ? (existing.visitCount || 1) : (existing.visitCount || 1) + 1)
-          : (payload.visitCount || 1),
-      pinned: existing ? Boolean(existing.pinned) : Boolean(payload.pinned),
-      source: existing ? (existing.source || 'live') : (payload.source || 'live'),
-      metaUnavailable: Boolean(payload.metaUnavailable)
+      visitedAt: baseExisting ? Math.max(now, baseExisting.visitedAt || 0) : now,
+      firstVisitedAt: baseExisting ? Math.min(baseExisting.firstVisitedAt || now, now) : now,
+      visitCount: baseExisting
+        ? (isSameVisitBurst ? (baseExisting.visitCount || 1) : (baseExisting.visitCount || 1) + 1)
+        : (payload.visitCount || 1),
+      pinned: baseExisting
+        ? Boolean(baseExisting.pinned)
+        : Boolean(payload.pinned || (latestExisting && latestExisting.pinned)),
+      source: baseExisting ? (baseExisting.source || 'live') : (payload.source || 'live'),
+      metaUnavailable: Boolean(payload.metaUnavailable) && !thumb
     };
 
-    if (idx >= 0) {
-      items.splice(idx, 1);
+    if (!entry.recordId) {
+      delete entry.recordId;
     }
-    items.unshift(merged);
-    items.sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
 
-    const pruned = pruneItems(items, settings.maxItems);
+    if (baseExisting && latestIdx >= 0) {
+      items.splice(latestIdx, 1);
+    }
+    items.unshift(entry);
+
+    let nextItems = items;
+    if (dedupeOn) {
+      // 将 aliasHashId 透传给本次合并，保证同一作品的不同入口立即合一，只保留最后一遍
+      if (aliasHashId) entry.aliasHashId = aliasHashId;
+      nextItems = S.deduplicateItems(items, { includeRuntimeMeta: false }).items;
+    } else {
+      nextItems.sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
+    }
+
+    const pruned = pruneItems(nextItems, settings.maxItems);
     await S.saveHistoryItems(pruned);
-    return { ok: true, item: merged, total: pruned.length };
+    const saved = pruned.find((it) => it.hashId === rawHashId) || entry;
+    return { ok: true, item: saved, total: pruned.length };
   });
 }
 
-async function deleteHistoryItems(hashIds) {
-  const idSet = new Set(Array.isArray(hashIds) ? hashIds : [hashIds]);
+async function deleteHistoryItems(keys) {
+  const keySet = new Set(Array.isArray(keys) ? keys.map(String) : [String(keys)]);
   return enqueueStorageOp(async () => {
     const items = await S.getHistoryItems();
-    const next = items.filter((it) => !idSet.has(it.hashId));
+    const next = items.filter((it) => {
+      const recKey = S.getItemRecordKey(it);
+      return !keySet.has(recKey) && !keySet.has(it.hashId);
+    });
     await S.saveHistoryItems(next);
     return { ok: true, removed: items.length - next.length, total: next.length };
   });
 }
 
-async function togglePinItem(hashId) {
+async function togglePinItem(hashId, keys) {
+  const keySet = new Set();
+  if (Array.isArray(keys)) {
+    for (const k of keys) if (k) keySet.add(String(k));
+  }
+  if (hashId) keySet.add(String(hashId));
+
   return enqueueStorageOp(async () => {
     const items = await S.getHistoryItems();
-    const target = items.find((it) => it.hashId === hashId);
-    if (!target) return { ok: false };
-    target.pinned = !target.pinned;
+    const matched = items.filter((it) => keySet.has(S.getItemRecordKey(it)) || keySet.has(it.hashId));
+    if (matched.length === 0) return { ok: false };
+    const nextPinned = !matched.some((it) => Boolean(it.pinned));
+    for (const it of matched) {
+      it.pinned = nextPinned;
+    }
     await S.saveHistoryItems(items);
-    return { ok: true, pinned: target.pinned };
+    return { ok: true, pinned: nextPinned };
+  });
+}
+
+async function deduplicateStorage() {
+  return enqueueStorageOp(async () => {
+    const items = await S.getHistoryItems();
+    const { items: deduped, removedCount } = S.deduplicateItems(items, { includeRuntimeMeta: false });
+    if (removedCount > 0) {
+      await S.saveHistoryItems(deduped);
+    }
+    return { ok: true, removed: removedCount, total: deduped.length };
   });
 }
 
@@ -254,7 +333,11 @@ async function importJsonItems(rawList) {
   const settings = await S.getSettings();
   return enqueueStorageOp(async () => {
     const existing = await S.getHistoryItems();
-    const byId = new Map(existing.map((it) => [it.hashId, it]));
+    const list = existing.slice();
+    const byHash = new Map();
+    for (const it of list) {
+      if (it.hashId && !byHash.has(it.hashId)) byHash.set(it.hashId, it);
+    }
     let added = 0;
     let updated = 0;
 
@@ -263,12 +346,12 @@ async function importJsonItems(rawList) {
       const hashId = raw.hashId || S.extractArtworkHashId(raw.url);
       if (!hashId) continue;
 
-      const prev = byId.get(hashId);
+      const prev = byHash.get(hashId);
       const visitedAt = Number(raw.visitedAt) || Date.now();
       const firstVisitedAt = Number(raw.firstVisitedAt) || visitedAt;
 
       if (!prev) {
-        byId.set(hashId, {
+        const nextItem = {
           hashId,
           url: S.sanitizeHttpUrl(raw.url) || S.buildCanonicalUrl(hashId),
           title: S.cleanArtworkTitle(raw.title) || `ArtStation 作品 (${hashId})`,
@@ -286,7 +369,9 @@ async function importJsonItems(rawList) {
           pinned: Boolean(raw.pinned),
           source: raw.source || 'json_import',
           metaUnavailable: false
-        });
+        };
+        list.push(nextItem);
+        byHash.set(hashId, nextItem);
         added += 1;
       } else {
         prev.thumbnail = prev.thumbnail || S.sanitizeHttpUrl(raw.thumbnail);
@@ -301,7 +386,10 @@ async function importJsonItems(rawList) {
       }
     }
 
-    const merged = Array.from(byId.values()).sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
+    let merged = list.sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
+    if (settings.deduplicateWorks !== false) {
+      merged = S.deduplicateItems(merged, { includeRuntimeMeta: false }).items;
+    }
     const pruned = pruneItems(merged, settings.maxItems);
     await S.saveHistoryItems(pruned);
     return { ok: true, added, updated, total: pruned.length };
@@ -351,13 +439,17 @@ async function importBrowserHistory(days = 90) {
   const settings = await S.getSettings();
   const result = await enqueueStorageOp(async () => {
     const existing = await S.getHistoryItems();
-    const byId = new Map(existing.map((it) => [it.hashId, it]));
+    const list = existing.slice();
+    const byHash = new Map();
+    for (const it of list) {
+      if (it.hashId && !byHash.has(it.hashId)) byHash.set(it.hashId, it);
+    }
     let importedCount = 0;
 
     for (const [hashId, info] of grouped.entries()) {
-      const prev = byId.get(hashId);
+      const prev = byHash.get(hashId);
       if (!prev) {
-        byId.set(hashId, {
+        const nextItem = {
           hashId,
           url: info.url,
           title: info.title,
@@ -375,7 +467,9 @@ async function importBrowserHistory(days = 90) {
           pinned: false,
           source: 'browser_import',
           metaUnavailable: false
-        });
+        };
+        list.push(nextItem);
+        byHash.set(hashId, nextItem);
         importedCount += 1;
       } else {
         prev.visitedAt = Math.max(prev.visitedAt || 0, info.visitedAt);
@@ -384,7 +478,10 @@ async function importBrowserHistory(days = 90) {
       }
     }
 
-    const merged = Array.from(byId.values()).sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
+    let merged = list.sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
+    if (settings.deduplicateWorks !== false) {
+      merged = S.deduplicateItems(merged, { includeRuntimeMeta: false }).items;
+    }
     const pruned = pruneItems(merged, settings.maxItems);
     await S.saveHistoryItems(pruned);
     const missingThumbs = pruned.filter((it) => !it.thumbnail && !it.metaUnavailable).length;
@@ -495,9 +592,16 @@ function parseProjectApiData(hashId, data) {
   const assets = Array.isArray(data.assets) ? data.assets : [];
   const tags = Array.isArray(data.tags) ? data.tags.map(String).slice(0, 12) : [];
   const user = data.user || {};
+  const permalink = S.sanitizeHttpUrl(data.permalink);
+  const canonicalHashId =
+    (typeof data.hash_id === 'string' && data.hash_id.trim()) ||
+    S.extractArtworkHashId(permalink) ||
+    hashId;
+
   return {
-    hashId,
-    url: S.sanitizeHttpUrl(data.permalink) || S.buildCanonicalUrl(hashId),
+    hashId: canonicalHashId,
+    aliasHashId: canonicalHashId !== hashId ? hashId : undefined,
+    url: permalink || S.buildCanonicalUrl(canonicalHashId),
     title: S.cleanArtworkTitle(data.title || ''),
     artistName: (user.full_name || user.username || '').trim(),
     artistUsername: (user.username || '').trim(),
@@ -792,12 +896,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
         case 'DELETE_ITEMS': {
-          const res = await deleteHistoryItems(message.hashIds || []);
+          const res = await deleteHistoryItems(message.keys || message.hashIds || []);
           sendResponse(res);
           break;
         }
         case 'TOGGLE_PIN': {
-          const res = await togglePinItem(message.hashId);
+          const res = await togglePinItem(message.hashId, message.keys);
+          sendResponse(res);
+          break;
+        }
+        case 'DEDUPLICATE_STORAGE': {
+          const res = await deduplicateStorage();
           sendResponse(res);
           break;
         }

@@ -183,6 +183,12 @@ body {
   background: rgba(251, 191, 36, 0.15);
 }
 
+.btn.dedupe-active {
+  color: #7dd3fc;
+  border-color: rgba(19, 175, 240, 0.52);
+  background: rgba(19, 175, 240, 0.16);
+}
+
 .btn.accent {
   background: var(--accent);
   border-color: var(--accent);

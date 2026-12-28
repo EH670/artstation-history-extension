@@ -11,6 +11,7 @@
     enabled: true,
     showFloatingBtn: true,
     blurAdult: false,
+    deduplicateWorks: true,
     maxItems: 2000,
     viewMode: 'grid',
     cardSize: 'medium'
@@ -328,6 +329,277 @@
     }
   }
 
+  function getItemRecordKey(item) {
+    if (!item || typeof item !== 'object') return '';
+    return String(item.recordId || item.hashId || '');
+  }
+
+  function createRecordId(hashId, timestamp) {
+    const ts = Number(timestamp) || Date.now();
+    const rand = Math.random().toString(36).slice(2, 7);
+    return `${hashId || 'item'}_${ts}_${rand}`;
+  }
+
+  /**
+   * 提取 ArtStation 封面图的稳定资产指纹（忽略 cdna/cdnb、尺寸段与时间戳 query）
+   */
+  function normalizeThumbFingerprint(rawUrl) {
+    const safe = sanitizeHttpUrl(rawUrl);
+    if (!safe) return '';
+    try {
+      const u = new URL(safe);
+      const path = u.pathname;
+      if (/\/avatars\/|artstation_logo|default_avatar/i.test(path)) return '';
+      const artMatch = path.match(
+        /\/p\/(?:assets\/images\/images|projects\/images|assets\/covers\/images|assets\/images)\/([\d/]+)\/(?:micro_square|smaller_square|small_square|medium|large|4k|original)\/([^/?#]+)/i
+      );
+      if (artMatch) {
+        const assetPath = artMatch[1].replace(/\/+/g, '/').replace(/^\/|\/$/g, '');
+        const fileName = artMatch[2].toLowerCase();
+        return `asset:${assetPath}/${fileName}`;
+      }
+      if (/artstation\.com$/i.test(u.hostname) && /\/p\//i.test(path)) {
+        return `path:${path.toLowerCase()}`;
+      }
+      return '';
+    } catch {
+      return '';
+    }
+  }
+
+  function isPlaceholderTitle(title) {
+    if (!title) return true;
+    const t = String(title).trim();
+    return !t || /^ArtStation\s*作品\s*\(/i.test(t);
+  }
+
+  function normalizeTitleArtistKey(item) {
+    if (!item || typeof item !== 'object') return '';
+    const rawTitle = cleanArtworkTitle(item.title || '');
+    const rawArtist = String(item.artistName || item.artistUsername || '').trim();
+    if (isPlaceholderTitle(rawTitle) || rawTitle.length < 3) return '';
+    if (!rawArtist || rawArtist === '未知画师') return '';
+    const normTitle = rawTitle.replace(/\s+/g, ' ').toLowerCase();
+    const normArtist = rawArtist.replace(/\s+/g, ' ').toLowerCase();
+    return `${normArtist}::${normTitle}`;
+  }
+
+  function getItemHashCandidates(item) {
+    const keys = [];
+    if (!item || typeof item !== 'object') return keys;
+    if (item.hashId) keys.push(String(item.hashId));
+    if (item.aliasHashId && item.aliasHashId !== item.hashId) {
+      keys.push(String(item.aliasHashId));
+    }
+    const fromUrl = extractArtworkHashId(item.url);
+    if (fromUrl && !keys.includes(fromUrl)) keys.push(fromUrl);
+    return keys;
+  }
+
+  function getItemThumbFingerprints(item) {
+    const fps = [];
+    if (!item || typeof item !== 'object') return fps;
+    for (const u of [item.thumbnail, item.coverFallback]) {
+      const fp = normalizeThumbFingerprint(u);
+      if (fp && !fps.includes(fp)) fps.push(fp);
+    }
+    return fps;
+  }
+
+  function isCanonicalHashId(id) {
+    if (!id || typeof id !== 'string') return false;
+    // 官方短 hash_id 通常含字母且不是纯数字，也不是长带横杠 slug
+    return /^[A-Za-z0-9]{4,14}$/.test(id) && !/^\d+$/.test(id);
+  }
+
+  function mergeDuplicateGroup(group, includeRuntimeMeta = true) {
+    const sorted = [...group].sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
+    const latest = sorted[0];
+
+    let hashId = latest.hashId || '';
+    for (const it of sorted) {
+      if (isCanonicalHashId(it.hashId)) {
+        hashId = it.hashId;
+        break;
+      }
+      const fromUrl = extractArtworkHashId(it.url);
+      if (isCanonicalHashId(fromUrl)) {
+        hashId = fromUrl;
+        break;
+      }
+    }
+    if (!hashId) {
+      hashId = sorted.find((it) => it.hashId)?.hashId || '';
+    }
+
+    const pickFirst = (getter) => {
+      for (const it of sorted) {
+        const val = getter(it);
+        if (val) return val;
+      }
+      return '';
+    };
+
+    const thumbnail = pickFirst((it) => sanitizeHttpUrl(it.thumbnail));
+    const coverFallback = pickFirst((it) => sanitizeHttpUrl(it.coverFallback));
+    const title =
+      pickFirst((it) => (!isPlaceholderTitle(it.title) ? cleanArtworkTitle(it.title) : '')) ||
+      cleanArtworkTitle(latest.title) ||
+      `ArtStation 作品 (${hashId})`;
+    const artistName = pickFirst((it) => (it.artistName || '').trim());
+    const artistUsername = pickFirst((it) => (it.artistUsername || '').trim());
+    const artistAvatar = pickFirst((it) => sanitizeHttpUrl(it.artistAvatar));
+    const url =
+      (isCanonicalHashId(hashId) ? buildCanonicalUrl(hashId) : '') ||
+      pickFirst((it) => sanitizeHttpUrl(it.url)) ||
+      buildCanonicalUrl(hashId);
+
+    const tags = sorted.find((it) => Array.isArray(it.tags) && it.tags.length > 0)?.tags.slice(0, 12) || [];
+    const assetsCount = Math.max(1, ...sorted.map((it) => (typeof it.assetsCount === 'number' ? it.assetsCount : 1)));
+    const adultContent = sorted.some((it) => Boolean(it.adultContent));
+    const visitedAt = Math.max(...sorted.map((it) => Number(it.visitedAt) || 0));
+    const firstVisitedAt = Math.min(...sorted.map((it) => Number(it.firstVisitedAt || it.visitedAt) || visitedAt));
+    const visitCount = Math.max(
+      sorted.length,
+      sorted.reduce((sum, it) => sum + (Number(it.visitCount) > 0 ? Number(it.visitCount) : 1), 0)
+    );
+    const pinned = sorted.some((it) => Boolean(it.pinned));
+    const metaUnavailable = !thumbnail && sorted.every((it) => Boolean(it.metaUnavailable));
+
+    const merged = {
+      recordId: latest.recordId || undefined,
+      hashId,
+      url,
+      title,
+      artistName,
+      artistUsername,
+      artistAvatar,
+      thumbnail,
+      coverFallback,
+      assetsCount,
+      adultContent,
+      tags,
+      visitedAt,
+      firstVisitedAt,
+      visitCount,
+      pinned,
+      source: latest.source || 'live',
+      metaUnavailable
+    };
+
+    if (!merged.recordId) {
+      delete merged.recordId;
+    }
+
+    if (includeRuntimeMeta) {
+      const mergedKeys = [];
+      for (const it of sorted) {
+        const k = getItemRecordKey(it);
+        if (k && !mergedKeys.includes(k)) mergedKeys.push(k);
+        if (it.hashId && !mergedKeys.includes(it.hashId)) mergedKeys.push(it.hashId);
+      }
+      merged._mergedKeys = mergedKeys;
+      merged._duplicateCount = sorted.length - 1;
+    }
+
+    return merged;
+  }
+
+  /**
+   * 排除重复作品，保留每个作品最后一次（最新）浏览记录并合并元数据与访问次数
+   */
+  function deduplicateItems(items, options = {}) {
+    const includeRuntimeMeta = options.includeRuntimeMeta !== false;
+    if (!Array.isArray(items) || items.length === 0) {
+      return { items: [], removedCount: 0 };
+    }
+
+    const sorted = [...items].sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
+    const groups = [];
+    const groupMeta = []; // 保存每组已收集的缩略图指纹，用于防误伤同名不同画
+    const hashMap = new Map();
+    const thumbMap = new Map();
+    const titleArtistMap = new Map();
+
+    const registerItemToGroup = (item, gIdx) => {
+      groups[gIdx].push(item);
+      for (const h of getItemHashCandidates(item)) {
+        if (!hashMap.has(h)) hashMap.set(h, gIdx);
+      }
+      for (const fp of getItemThumbFingerprints(item)) {
+        if (!thumbMap.has(fp)) thumbMap.set(fp, gIdx);
+        groupMeta[gIdx].thumbFps.add(fp);
+      }
+      const taKey = normalizeTitleArtistKey(item);
+      if (taKey) {
+        if (!titleArtistMap.has(taKey)) titleArtistMap.set(taKey, []);
+        const list = titleArtistMap.get(taKey);
+        if (!list.includes(gIdx)) list.push(gIdx);
+      }
+    };
+
+    for (const item of sorted) {
+      if (!item || typeof item !== 'object') continue;
+      const hashes = getItemHashCandidates(item);
+      const thumbFps = getItemThumbFingerprints(item);
+      const taKey = normalizeTitleArtistKey(item);
+
+      let matchedIdx = -1;
+
+      // 1. 按规范 hashId / permalink 提取的 hashId 精确匹配
+      for (const h of hashes) {
+        if (hashMap.has(h)) {
+          matchedIdx = hashMap.get(h);
+          break;
+        }
+      }
+
+      // 2. 按封面图资产指纹匹配（同图不同 URL / 重传）
+      if (matchedIdx < 0) {
+        for (const fp of thumbFps) {
+          if (thumbMap.has(fp)) {
+            matchedIdx = thumbMap.get(fp);
+            break;
+          }
+        }
+      }
+
+      // 3. 按「同画师 + 同标题」匹配（防误伤：若双方均有不同封面图指纹则不合并）
+      if (matchedIdx < 0 && taKey && titleArtistMap.has(taKey)) {
+        const candidates = titleArtistMap.get(taKey);
+        for (const candIdx of candidates) {
+          const groupFps = groupMeta[candIdx].thumbFps;
+          const hasConflict =
+            thumbFps.length > 0 &&
+            groupFps.size > 0 &&
+            !thumbFps.some((fp) => groupFps.has(fp));
+          if (!hasConflict) {
+            matchedIdx = candIdx;
+            break;
+          }
+        }
+      }
+
+      if (matchedIdx >= 0) {
+        registerItemToGroup(item, matchedIdx);
+      } else {
+        const newIdx = groups.length;
+        groups.push([]);
+        groupMeta.push({ thumbFps: new Set() });
+        registerItemToGroup(item, newIdx);
+      }
+    }
+
+    const deduped = groups
+      .map((g) => mergeDuplicateGroup(g, includeRuntimeMeta))
+      .sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
+
+    return {
+      items: deduped,
+      removedCount: Math.max(0, sorted.length - deduped.length)
+    };
+  }
+
   root.ASHistoryShared = {
     STORAGE_KEYS,
     DEFAULT_SETTINGS,
@@ -347,6 +619,11 @@
     saveSettings,
     matchesQuery,
     createPlaceholderSvg,
-    attachThumbWithFallback
+    attachThumbWithFallback,
+    getItemRecordKey,
+    createRecordId,
+    normalizeThumbFingerprint,
+    normalizeTitleArtistKey,
+    deduplicateItems
   };
 })(typeof globalThis !== 'undefined' ? globalThis : self);

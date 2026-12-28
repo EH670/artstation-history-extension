@@ -35,6 +35,7 @@
           <option value="30d">最近 30 天</option>
         </select>
 
+        <button class="btn" id="dedupeFilterBtn" title="排除重复作品：看过很多遍只显示最后一遍">去重</button>
         <button class="btn" id="pinFilterBtn" title="仅显示星标作品">★ 星标</button>
 
         <div class="segmented" id="sizeSegmented" title="调整缩略图尺寸">
@@ -89,6 +90,14 @@
 
         <div class="setting-row">
           <div>
+            <div class="setting-label">排除重复作品（只显示最后一遍）</div>
+            <div class="setting-desc">开启后，多次浏览的同一作品以及不同链接入口对应的重复作品仅展示最后一次浏览记录</div>
+          </div>
+          <input type="checkbox" id="optDedupe" class="switch" />
+        </div>
+
+        <div class="setting-row">
+          <div>
             <div class="setting-label">模糊成熟内容（Mature）缩略图</div>
             <div class="setting-desc">对 ArtStation 标记为 Mature 的作品自动高斯模糊，鼠标悬停时清晰显示</div>
           </div>
@@ -111,6 +120,7 @@
         <hr class="divider" />
 
         <div class="backup-row">
+          <button class="btn" id="dedupeNowBtn" title="立即合并清理本地存储中已存在的重复作品记录">合并清理重复记录</button>
           <button class="btn" id="exportJsonBtn">导出 JSON 备份</button>
           <button class="btn" id="importJsonBtn">导入 JSON 备份</button>
           <input type="file" id="importFileInput" accept="application/json,.json" hidden />

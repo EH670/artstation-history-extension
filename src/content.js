@@ -93,10 +93,16 @@
     const assets = Array.isArray(data.assets) ? data.assets : [];
     const tags = Array.isArray(data.tags) ? data.tags.map(String).slice(0, 12) : [];
     const user = data.user || {};
+    const permalink = S.sanitizeHttpUrl(data.permalink);
+    const canonicalHashId =
+      (typeof data.hash_id === 'string' && data.hash_id.trim()) ||
+      S.extractArtworkHashId(permalink) ||
+      hashId;
 
     return {
-      hashId,
-      url: S.sanitizeHttpUrl(data.permalink) || S.buildCanonicalUrl(hashId),
+      hashId: canonicalHashId,
+      aliasHashId: canonicalHashId !== hashId ? hashId : undefined,
+      url: permalink || S.buildCanonicalUrl(canonicalHashId),
       title: S.cleanArtworkTitle(data.title || ''),
       artistName: (user.full_name || user.username || '').trim(),
       artistUsername: (user.username || '').trim(),
@@ -538,6 +544,11 @@
       border-color: rgba(245, 158, 11, 0.55);
       color: #fbbf24;
     }
+    .filter-btn.dedupe-active {
+      background: rgba(19, 175, 240, 0.16);
+      border-color: rgba(19, 175, 240, 0.52);
+      color: #7dd3fc;
+    }
     .drawer-body {
       flex: 1;
       overflow-y: auto;
@@ -744,6 +755,7 @@
         </div>
         <div class="drawer-toolbar">
           <input class="search-input" id="searchInput" type="search" placeholder="搜索作品名、画师、标签..." />
+          <button class="filter-btn" id="dedupeFilterBtn" title="排除重复作品：看过很多遍只显示最后一遍">去重</button>
           <button class="filter-btn" id="pinFilterBtn" title="仅看星标作品">★ 星标</button>
         </div>
         <div class="drawer-body" id="drawerBody"></div>
@@ -769,6 +781,19 @@
       renderDrawerList();
     });
 
+    const dedupeFilterBtn = shadowRoot.getElementById('dedupeFilterBtn');
+    dedupeFilterBtn.addEventListener('click', () => {
+      const next = !(drawerSettings.deduplicateWorks !== false);
+      drawerSettings.deduplicateWorks = next;
+      dedupeFilterBtn.classList.toggle('dedupe-active', next);
+      chrome.runtime.sendMessage({
+        type: 'UPDATE_SETTINGS',
+        patch: { deduplicateWorks: next }
+      }).catch(() => {});
+      updateFabVisibility();
+      renderDrawerList();
+    });
+
     const pinFilterBtn = shadowRoot.getElementById('pinFilterBtn');
     pinFilterBtn.addEventListener('click', () => {
       drawerPinnedOnly = !drawerPinnedOnly;
@@ -777,15 +802,30 @@
     });
   }
 
+  function getDrawerDisplayResult() {
+    if (drawerSettings.deduplicateWorks !== false) {
+      return S.deduplicateItems(drawerItems, { includeRuntimeMeta: true });
+    }
+    return { items: drawerItems, removedCount: 0 };
+  }
+
   function updateFabVisibility() {
     if (!shadowRoot) return;
     const fabWrap = shadowRoot.getElementById('fabWrap');
     const fabCount = shadowRoot.getElementById('fabCount');
+    const dedupeFilterBtn = shadowRoot.getElementById('dedupeFilterBtn');
+    const dedupeOn = drawerSettings.deduplicateWorks !== false;
     if (fabWrap) {
       fabWrap.classList.toggle('hidden', !drawerSettings.showFloatingBtn);
     }
     if (fabCount) {
-      fabCount.textContent = String(drawerItems.length);
+      fabCount.textContent = String(getDrawerDisplayResult().items.length);
+    }
+    if (dedupeFilterBtn) {
+      dedupeFilterBtn.classList.toggle('dedupe-active', dedupeOn);
+      dedupeFilterBtn.title = dedupeOn
+        ? '排除重复作品：已开启（看过很多遍只显示最后一遍，点击关闭）'
+        : '排除重复作品：已关闭（显示每次浏览记录，点击开启）';
     }
   }
 
@@ -803,19 +843,22 @@
     if (!shadowRoot) return;
     const body = shadowRoot.getElementById('drawerBody');
     const totalEl = shadowRoot.getElementById('drawerTotal');
+    const { items: displayItems, removedCount } = getDrawerDisplayResult();
 
-    const filtered = drawerItems.filter((item) => {
+    const filtered = displayItems.filter((item) => {
       if (drawerPinnedOnly && !item.pinned) return false;
       return S.matchesQuery(item, drawerQuery);
     });
 
-    totalEl.textContent = `${filtered.length} 条`;
+    totalEl.textContent = removedCount > 0
+      ? `${filtered.length} 条（已去重 ${removedCount}）`
+      : `${filtered.length} 条`;
     body.textContent = '';
 
     if (filtered.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty';
-      empty.textContent = drawerItems.length === 0
+      empty.textContent = displayItems.length === 0
         ? '还没有浏览记录。点开任意 ArtStation 作品后会自动带着缩略图记在这里。'
         : '没有匹配的历史记录，试试更换搜索词。';
       body.appendChild(empty);
@@ -896,7 +939,8 @@
         pinBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          chrome.runtime.sendMessage({ type: 'TOGGLE_PIN', hashId: item.hashId }).catch(() => {});
+          const keys = item._mergedKeys || [S.getItemRecordKey(item)];
+          chrome.runtime.sendMessage({ type: 'TOGGLE_PIN', hashId: item.hashId, keys }).catch(() => {});
         });
 
         const delBtn = document.createElement('button');
@@ -906,7 +950,8 @@
         delBtn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          chrome.runtime.sendMessage({ type: 'DELETE_ITEMS', hashIds: [item.hashId] }).catch(() => {});
+          const keys = item._mergedKeys || [S.getItemRecordKey(item)];
+          chrome.runtime.sendMessage({ type: 'DELETE_ITEMS', keys }).catch(() => {});
         });
 
         actions.append(pinBtn, delBtn);

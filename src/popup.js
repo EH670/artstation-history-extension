@@ -11,6 +11,7 @@
     importHistoryBtn: document.getElementById('importHistoryBtn'),
     openFullBtn: document.getElementById('openFullBtn'),
     searchInput: document.getElementById('searchInput'),
+    dedupeBtn: document.getElementById('dedupeBtn'),
     pinFilterBtn: document.getElementById('pinFilterBtn'),
     viewModeBtn: document.getElementById('viewModeBtn'),
     banner: document.getElementById('banner'),
@@ -36,13 +37,32 @@
     toastTimer = setTimeout(() => els.toast.classList.add('hidden'), 2600);
   }
 
+  function getDisplayResult() {
+    if (settings.deduplicateWorks !== false) {
+      return S.deduplicateItems(allItems, { includeRuntimeMeta: true });
+    }
+    return { items: allItems, removedCount: 0 };
+  }
+
   function renderHeaderState() {
-    els.totalCount.textContent = String(allItems.length);
+    const { items: displayItems, removedCount } = getDisplayResult();
+    const dedupeOn = settings.deduplicateWorks !== false;
+    els.totalCount.textContent = String(displayItems.length);
     els.toggleRecordBtn.classList.toggle('paused', !settings.enabled);
     els.recordText.textContent = settings.enabled ? '记录中' : '已暂停';
-    els.statusSub.textContent = settings.enabled
-      ? '自动记录作品与高清缩略图'
-      : '已暂停自动记录（点击右侧恢复）';
+    if (!settings.enabled) {
+      els.statusSub.textContent = '已暂停自动记录（点击右侧恢复）';
+    } else if (dedupeOn && removedCount > 0) {
+      els.statusSub.textContent = `已排除 ${removedCount} 条重复作品，仅显示最后一遍`;
+    } else if (dedupeOn) {
+      els.statusSub.textContent = '已开启去重：看过多次的作品只显示最后一遍';
+    } else {
+      els.statusSub.textContent = '自动记录作品与高清缩略图（未去重）';
+    }
+    els.dedupeBtn.classList.toggle('dedupe-active', dedupeOn);
+    els.dedupeBtn.title = dedupeOn
+      ? `排除重复作品：已开启（只显示最后一遍${removedCount > 0 ? `，当前已合并 ${removedCount} 条重复` : ''}，点击关闭）`
+      : '排除重复作品：已关闭（显示每次浏览记录，点击开启）';
     els.floatingToggle.checked = Boolean(settings.showFloatingBtn);
     els.viewModeBtn.textContent = settings.viewMode === 'list' ? '☰' : '⊞';
     els.viewModeBtn.title = settings.viewMode === 'list' ? '当前：列表视图（点击切网格）' : '当前：缩略图网格（点击切列表）';
@@ -108,7 +128,8 @@
     pinBtn.addEventListener('click', async (e) => {
       e.preventDefault();
       e.stopPropagation();
-      await chrome.runtime.sendMessage({ type: 'TOGGLE_PIN', hashId: item.hashId });
+      const keys = item._mergedKeys || [S.getItemRecordKey(item)];
+      await chrome.runtime.sendMessage({ type: 'TOGGLE_PIN', hashId: item.hashId, keys });
     });
 
     const delBtn = document.createElement('button');
@@ -118,7 +139,8 @@
     delBtn.addEventListener('click', async (e) => {
       e.preventDefault();
       e.stopPropagation();
-      await chrome.runtime.sendMessage({ type: 'DELETE_ITEMS', hashIds: [item.hashId] });
+      const keys = item._mergedKeys || [S.getItemRecordKey(item)];
+      await chrome.runtime.sendMessage({ type: 'DELETE_ITEMS', keys });
     });
 
     actions.append(pinBtn, delBtn);
@@ -243,7 +265,8 @@
   function renderList() {
     els.listContainer.textContent = '';
 
-    const filtered = allItems.filter((item) => {
+    const { items: displayItems } = getDisplayResult();
+    const filtered = displayItems.filter((item) => {
       if (pinnedOnly && !item.pinned) return false;
       return S.matchesQuery(item, query);
     });
@@ -387,6 +410,20 @@
   els.searchInput.addEventListener('input', () => {
     query = els.searchInput.value;
     renderList();
+  });
+
+  els.dedupeBtn.addEventListener('click', async () => {
+    const next = !(settings.deduplicateWorks !== false);
+    const res = await chrome.runtime.sendMessage({
+      type: 'UPDATE_SETTINGS',
+      patch: { deduplicateWorks: next }
+    });
+    if (res && res.ok) {
+      settings = res.settings;
+      renderHeaderState();
+      renderList();
+      showToast(next ? '已开启去重：看过多次的作品只显示最后一遍' : '已关闭去重：将保留每次重看记录');
+    }
   });
 
   els.pinFilterBtn.addEventListener('click', () => {

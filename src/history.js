@@ -8,6 +8,7 @@
     searchInput: document.getElementById('searchInput'),
     clearSearchBtn: document.getElementById('clearSearchBtn'),
     dateFilter: document.getElementById('dateFilter'),
+    dedupeFilterBtn: document.getElementById('dedupeFilterBtn'),
     pinFilterBtn: document.getElementById('pinFilterBtn'),
     sizeSegmented: document.getElementById('sizeSegmented'),
     importBrowserBtn: document.getElementById('importBrowserBtn'),
@@ -22,8 +23,10 @@
     closeSettingsBtn: document.getElementById('closeSettingsBtn'),
     optEnabled: document.getElementById('optEnabled'),
     optFloating: document.getElementById('optFloating'),
+    optDedupe: document.getElementById('optDedupe'),
     optBlurAdult: document.getElementById('optBlurAdult'),
     optMaxItems: document.getElementById('optMaxItems'),
+    dedupeNowBtn: document.getElementById('dedupeNowBtn'),
     exportJsonBtn: document.getElementById('exportJsonBtn'),
     importJsonBtn: document.getElementById('importJsonBtn'),
     importFileInput: document.getElementById('importFileInput'),
@@ -57,14 +60,28 @@
     });
   }
 
-  function syncSettingsModalInputs() {
-    els.optEnabled.checked = Boolean(settings.enabled);
-    els.optFloating.checked = Boolean(settings.showFloatingBtn);
-    els.optBlurAdult.checked = Boolean(settings.blurAdult);
-    els.optMaxItems.value = String(settings.maxItems ?? 2000);
+  function getDisplayResult() {
+    if (settings.deduplicateWorks !== false) {
+      return S.deduplicateItems(allItems, { includeRuntimeMeta: true });
+    }
+    return { items: allItems, removedCount: 0 };
   }
 
-  function filterItems() {
+  function syncSettingsModalInputs() {
+    const dedupeOn = settings.deduplicateWorks !== false;
+    els.optEnabled.checked = Boolean(settings.enabled);
+    els.optFloating.checked = Boolean(settings.showFloatingBtn);
+    els.optDedupe.checked = dedupeOn;
+    els.optBlurAdult.checked = Boolean(settings.blurAdult);
+    els.optMaxItems.value = String(settings.maxItems ?? 2000);
+    els.dedupeFilterBtn.classList.toggle('dedupe-active', dedupeOn);
+    els.dedupeFilterBtn.textContent = dedupeOn ? '去重：开' : '去重：关';
+    els.dedupeFilterBtn.title = dedupeOn
+      ? '排除重复作品：已开启（看过很多遍只显示最后一遍，点击关闭）'
+      : '排除重复作品：已关闭（显示每次浏览记录，点击开启）';
+  }
+
+  function filterItems(displayItems) {
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     let minTime = 0;
@@ -72,19 +89,20 @@
     else if (dateRange === '7d') minTime = Date.now() - 7 * 86400000;
     else if (dateRange === '30d') minTime = Date.now() - 30 * 86400000;
 
-    return allItems.filter((item) => {
+    return displayItems.filter((item) => {
       if (pinnedOnly && !item.pinned) return false;
       if (minTime > 0 && (item.visitedAt || 0) < minTime) return false;
       return S.matchesQuery(item, query);
     });
   }
 
-  function renderStats(filteredCount) {
-    const pinnedCount = allItems.filter((it) => it.pinned).length;
-    const artists = new Set(allItems.map((it) => (it.artistName || '').trim().toLowerCase()).filter(Boolean));
-    const prefix = filteredCount !== allItems.length ? `当前筛选 ${filteredCount} / ` : '';
+  function renderStats(displayItems, filteredCount, removedCount) {
+    const pinnedCount = displayItems.filter((it) => it.pinned).length;
+    const artists = new Set(displayItems.map((it) => (it.artistName || '').trim().toLowerCase()).filter(Boolean));
+    const prefix = filteredCount !== displayItems.length ? `当前筛选 ${filteredCount} / ` : '';
+    const dedupeTag = removedCount > 0 ? ` · 已排除 ${removedCount} 条重复` : '';
     const recordTag = settings.enabled ? '' : ' · 已暂停记录';
-    els.statsLine.textContent = `${prefix}共 ${allItems.length} 件作品 · ${pinnedCount} 个星标 · ${artists.size} 位画师${recordTag}`;
+    els.statsLine.textContent = `${prefix}共 ${displayItems.length} 件作品 · ${pinnedCount} 个星标 · ${artists.size} 位画师${dedupeTag}${recordTag}`;
   }
 
   function renderStatusBar() {
@@ -204,7 +222,8 @@
     pinBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      chrome.runtime.sendMessage({ type: 'TOGGLE_PIN', hashId: item.hashId });
+      const keys = item._mergedKeys || [S.getItemRecordKey(item)];
+      chrome.runtime.sendMessage({ type: 'TOGGLE_PIN', hashId: item.hashId, keys });
     });
 
     const delBtn = document.createElement('button');
@@ -214,7 +233,8 @@
     delBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      chrome.runtime.sendMessage({ type: 'DELETE_ITEMS', hashIds: [item.hashId] });
+      const keys = item._mergedKeys || [S.getItemRecordKey(item)];
+      chrome.runtime.sendMessage({ type: 'DELETE_ITEMS', keys });
     });
 
     actions.append(copyBtn, pinBtn, delBtn);
@@ -292,8 +312,9 @@
   }
 
   function renderGallery() {
-    const filtered = filterItems();
-    renderStats(filtered.length);
+    const { items: displayItems, removedCount } = getDisplayResult();
+    const filtered = filterItems(displayItems);
+    renderStats(displayItems, filtered.length, removedCount);
     els.galleryRoot.textContent = '';
 
     if (filtered.length === 0) {
@@ -436,6 +457,14 @@
     renderGallery();
   });
 
+  els.dedupeFilterBtn.addEventListener('click', () => {
+    const next = !(settings.deduplicateWorks !== false);
+    patchSetting(
+      { deduplicateWorks: next },
+      next ? '已开启去重：看过多次的作品只显示最后一遍' : '已关闭去重：显示每次浏览记录'
+    );
+  });
+
   els.pinFilterBtn.addEventListener('click', () => {
     pinnedOnly = !pinnedOnly;
     els.pinFilterBtn.classList.toggle('active', pinnedOnly);
@@ -490,6 +519,7 @@
     const res = await chrome.runtime.sendMessage({ type: 'UPDATE_SETTINGS', patch });
     if (res && res.ok) {
       settings = res.settings;
+      syncSettingsModalInputs();
       renderGallery();
       if (tip) showToast(tip);
     }
@@ -503,12 +533,27 @@
     patchSetting({ showFloatingBtn: els.optFloating.checked }, els.optFloating.checked ? '已开启站内悬浮抽屉' : '已隐藏站内悬浮抽屉');
   });
 
+  els.optDedupe.addEventListener('change', () => {
+    patchSetting(
+      { deduplicateWorks: els.optDedupe.checked },
+      els.optDedupe.checked ? '已开启去重：看过多次的作品只显示最后一遍' : '已关闭去重：将保留每次重看记录'
+    );
+  });
+
   els.optBlurAdult.addEventListener('change', () => {
     patchSetting({ blurAdult: els.optBlurAdult.checked });
   });
 
   els.optMaxItems.addEventListener('change', () => {
     patchSetting({ maxItems: Number(els.optMaxItems.value) }, '已保存上限设置');
+  });
+
+  els.dedupeNowBtn.addEventListener('click', async () => {
+    const res = await chrome.runtime.sendMessage({ type: 'DEDUPLICATE_STORAGE' });
+    if (res && res.ok) {
+      await loadAll();
+      showToast(res.removed > 0 ? `已合并清理 ${res.removed} 条重复记录` : '当前没有需要清理的重复记录');
+    }
   });
 
   // JSON 导出与导入
